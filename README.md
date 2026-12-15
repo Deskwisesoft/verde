@@ -1,6 +1,6 @@
 # Verde — app de plantas (PWA)
 
-Identificação por foto (Pl@ntNet), guia de cuidados, lista de plantas e lembretes de rega. Custo mensal: zero.
+Identificação por foto (Pl@ntNet), diagnóstico de doenças, guia de cuidados, lista de plantas e lembretes de rega. Custo mensal: zero.
 
 ## Correr neste PC
     cd plantas-app
@@ -22,6 +22,7 @@ No telemóvel: abrir o link, "Adicionar ao ecrã principal".
 - Dados guardados só no dispositivo (exportar cópia nas Definições).
 - Lembretes: exportar .ics e importar no calendário (avisa com a app fechada).
 - care.js tem os cuidados por género; editável.
-- Diagnóstico de doenças: fase 2.
+- Diagnóstico de doenças (separador Saúde): usa a API de doenças do Pl@ntNet, com a mesma chave e quota.
+  Resultados por código EPPO, com link para gd.eppo.int. Lista de doenças ainda limitada. Pode guardar-se no histórico de cada planta.
 - Atualizações: o service worker vai primeiro à rede, por isso a app instalada apanha as alterações sozinha.
   Offline usa a última cópia guardada.

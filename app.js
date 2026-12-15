@@ -4,8 +4,8 @@ const store={
   get(k,d){try{const v=localStorage.getItem('verde.'+k);return v?JSON.parse(v):d}catch{return d}},
   set(k,v){try{localStorage.setItem('verde.'+k,JSON.stringify(v));return true}catch(e){toast('Sem espaço de armazenamento. Exporta e apaga plantas antigas.');return false}}
 };
-const API='https://my-api.plantnet.org/v2/identify/';
-let tab='id', current=null; // current = resultado de identificação em curso
+const API='https://my-api.plantnet.org/v2/';
+let tab='id', current=null, dx=null, dxPlant=''; // current/dx = último resultado de identificação/diagnóstico
 
 function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,3500)}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -22,27 +22,44 @@ function resize(file,max,q){return new Promise((res,rej)=>{
     c.toBlob(b=>b?res({blob:b,url:c.toDataURL('image/jpeg',q)}):rej(new Error('imagem')),'image/jpeg',q)};
   img.onerror=()=>rej(new Error('Não consegui ler a imagem'));img.src=u})}
 
-async function identify(files){
+// Envia fotos ao Pl@ntNet. path: 'identify/<flora>' ou 'diseases/identify'. Devolve {j,thumb}.
+async function plantnet(path,files,organ,notFound){
   const key=store.get('key','');
-  if(!key){toast('Falta a chave Pl@ntNet nas Definições');tab='cfg';render();return}
-  const root=$('#res');root.innerHTML='<div class="card">A identificar…</div>';
+  if(!key){toast('Falta a chave Pl@ntNet nas Definições');tab='cfg';render();return null}
+  const imgs=await Promise.all([...files].slice(0,5).map(f=>resize(f,1024,.85)));
+  const fd=new FormData();imgs.forEach(i=>{fd.append('images',i.blob,'foto.jpg');fd.append('organs',organ||'auto')});
+  const r=await fetch(`${API}${path}?api-key=${encodeURIComponent(key)}&lang=pt&nb-results=5&include-related-images=true`,{method:'POST',body:fd});
+  if(r.status===429)throw new Error('Quota diária do Pl@ntNet esgotada (500). Tenta amanhã.');
+  if(r.status===401||r.status===403)throw new Error('Chave inválida ou este endereço não está autorizado na tua conta Pl@ntNet (vê o README).');
+  if(r.status===404)throw Object.assign(new Error(notFound),{soft:true});
+  if(!r.ok)throw new Error('Erro do Pl@ntNet ('+r.status+')');
+  const j=await r.json();
+  const thumb=(await resize(files[0],320,.65)).url; // pequena: fica no localStorage (~5 MB)
+  return {j,thumb};
+}
+function failCard(sel,e){
+  const root=$(sel);if(!root){toast(e.message);return}
+  root.innerHTML=`<div class="card"><b>${e.soft?'Sem resultado.':'Falhou.'}</b><p>${esc(e.message)}</p>${/fetch|Failed|Network/i.test(e.message)?'<p class="mut">Pode ser falta de ligação ou bloqueio do navegador (CORS). Vê o README.</p>':''}</div>`}
+
+async function identify(files){
+  $('#res').innerHTML='<div class="card">A identificar…</div>';
   try{
-    const imgs=await Promise.all([...files].slice(0,5).map(f=>resize(f,1024,.85)));
-    const fd=new FormData();imgs.forEach(i=>fd.append('images',i.blob,'foto.jpg'));
-    const project=store.get('project','all');
-    const url=`${API}${project}?api-key=${encodeURIComponent(key)}&lang=pt&nb-results=5&include-related-images=true`;
-    const r=await fetch(url,{method:'POST',body:fd});
-    if(r.status===429)throw new Error('Quota diária do Pl@ntNet esgotada (500). Tenta amanhã.');
-    if(r.status===401||r.status===403)throw new Error('Chave inválida ou este endereço não está autorizado na tua conta Pl@ntNet (vê o README).');
-    if(r.status===404)throw new Error('Nenhuma espécie encontrada. Tenta uma foto mais próxima de folha ou flor.');
-    if(!r.ok)throw new Error('Erro do Pl@ntNet ('+r.status+')');
-    const j=await r.json();
-    const thumb=(await resize(files[0],320,.65)).url; // pequena: fica no localStorage (~5 MB)
-    current={thumb,results:j.results||[]};
+    const o=await plantnet('identify/'+store.get('project','all'),files,'auto','Nenhuma espécie encontrada. Tenta uma foto mais próxima de folha ou flor.');
+    if(!o){$('#res')&&($('#res').innerHTML='');return}
+    current={thumb:o.thumb,results:o.j.results||[]};
     showResults();
-  }catch(e){
-    const root=$('#res');if(!root){toast(e.message);return}
-    root.innerHTML=`<div class="card"><b>Falhou.</b><p>${esc(e.message)}</p>${/fetch|Failed|Network/i.test(e.message)?'<p class="mut">Pode ser falta de ligação ou bloqueio do navegador (CORS). Vê o README.</p>':''}</div>`}
+  }catch(e){failCard('#res',e)}
+}
+
+async function diagnose(files){
+  $('#dxres').innerHTML='<div class="card">A analisar…</div>';
+  const organ=$('#organ').value;dxPlant=$('#dxp')?.value||'';
+  try{
+    const o=await plantnet('diseases/identify',files,organ,'Não reconheci nenhuma doença ou praga. Pode estar saudável, ou o problema não está na lista do Pl@ntNet (que ainda é limitada).');
+    if(!o){$('#dxres')&&($('#dxres').innerHTML='');return}
+    dx={thumb:o.thumb,date:today(),results:o.j.results||[],left:o.j.remainingIdentificationRequests};
+    showDx();
+  }catch(e){failCard('#dxres',e)}
 }
 
 function showResults(){
@@ -76,7 +93,7 @@ function plantsView(){
   if(!plants.length)return '<div class="card">Ainda não tens plantas. Identifica uma e adiciona-a.</div>';
   return plants.map(p=>{const d=daysUntil(addDays(p.last,p.every));
     const s=d<0?`<span class="due">Atrasada ${-d} d</span>`:d===0?'<span class="due">Regar hoje</span>':`Regar em ${d} d`;
-    return `<div class="card"><div class="row"><img class="thumb" src="${p.thumb}" alt="" style="flex:none"><div style="flex:3"><b>${esc(p.name)}</b><div class="mut"><i>${esc(p.sci)}</i></div><div>${s}</div></div></div>
+    return `<div class="card"><div class="row"><img class="thumb" src="${p.thumb}" alt="" style="flex:none"><div style="flex:3"><b>${esc(p.name)}</b><div class="mut"><i>${esc(p.sci)}</i></div><div>${s}</div>${p.health?.length?`<div class="mut">🩺 ${esc(p.health[0].name)} (${esc(p.health[0].date)})</div>`:''}</div></div>
     <button class="btn" onclick="water('${p.id}')">💧 Reguei</button>
     <button class="btn sec" onclick="editPlant('${p.id}')">Editar</button></div>`}).join('')+
     `<button class="btn sec" onclick="exportIcs()">📅 Exportar lembretes para o calendário</button>
@@ -91,6 +108,8 @@ window.editPlant=id=>{
    <label>Última rega</label><input id="e_l" type="date" value="${p.last}">
    <label>Notas</label><textarea id="e_t" rows="3">${esc(p.notes)}</textarea>
    ${careBlock(p.genus)}
+   <h2>🩺 Saúde</h2>${(p.health||[]).length?(p.health).map((h,k)=>`<div class="hist"><span class="mut">${esc(h.date)}</span> ${esc(h.name)} <span class="score">${h.score}%</span> <button class="x" onclick="delHealth('${id}',${k})" aria-label="Remover">✕</button></div>`).join(''):'<p class="mut">Sem diagnósticos guardados.</p>'}
+   <button class="btn sec" onclick="dxFor('${id}')">🩺 Diagnosticar esta planta</button><br>
    <button class="btn" onclick="saveEdit('${id}')">Guardar</button><button class="btn sec" onclick="render()">Cancelar</button>
    <button class="btn warn" onclick="delPlant('${id}')">Apagar</button></div>`};
 window.saveEdit=id=>{const ps=store.get('plants',[]);const p=ps.find(x=>x.id===id);
@@ -106,6 +125,38 @@ window.exportIcs=()=>{
   dl('verde-rega.ics',new Blob([ics],{type:'text/calendar'}))};
 function dl(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 
+function dxView(){
+  const ps=store.get('plants',[]);
+  return `<div class="card"><p>Fotografa de perto a parte afetada: manchas, bolor, folhas enroladas, insetos. Várias fotos da mesma planta ajudam.</p>
+  <label>Parte fotografada</label><select id="organ">${[['auto','Automático'],['leaf','Folha'],['fruit','Fruto'],['flower','Flor'],['bark','Caule / casca']].map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select>
+  ${ps.length?`<label>Planta (opcional, para guardar no histórico)</label><select id="dxp"><option value="">—</option>${ps.map(p=>`<option value="${p.id}" ${p.id===dxPlant?'selected':''}>${esc(p.name)}</option>`).join('')}</select>`:''}
+  <input id="df" type="file" accept="image/*" capture="environment" multiple hidden>
+  <input id="dg" type="file" accept="image/*" multiple hidden>
+  <button class="btn" onclick="df.click()">📷 Tirar foto</button><button class="btn sec" onclick="dg.click()">🖼️ Galeria</button>
+  <div class="warnbox">Ajuda indicativa, não substitui um técnico. O Pl@ntNet ainda reconhece uma lista limitada de doenças e pragas.</div></div><div id="dxres"></div>`}
+function showDx(){
+  const root=$('#dxres');if(!dx||!root)return;
+  if(!dx.results.length){root.innerHTML='<div class="card">Nada reconhecido.</div>';return}
+  const ps=store.get('plants',[]),sel=$('#dxp');if(sel&&dxPlant)sel.value=dxPlant;
+  root.innerHTML=`<img class="preview" src="${dx.thumb}" alt="">`+dx.results.map((x,i)=>{
+    const img=x.images?.[0]?.url?.s||x.images?.[0]?.url?.m||'',pct=Math.round(x.score*100);
+    return `<div class="card"><div class="row" style="align-items:flex-start">
+      ${img?`<img class="thumb" src="${esc(img)}" alt="" loading="lazy" style="flex:none">`:''}
+      <div style="flex:3"><b>${esc(x.description||x.name)}</b> <span class="score">${pct}%</span>
+      <div class="mut">Código EPPO ${esc(x.name)} · <a href="https://gd.eppo.int/taxon/${encodeURIComponent(x.name)}" target="_blank" rel="noopener">saber mais</a></div>
+      ${(x.images||[]).slice(1,4).map(m=>m.url?.s?`<img class="mini" src="${esc(m.url.s)}" alt="" loading="lazy">`:'').join('')}</div></div>
+      ${ps.length?`<button class="btn sec" onclick="saveDx(${i})">📝 Guardar no histórico da planta</button>`:''}</div>`}).join('')+
+    `<p class="mut">Compara as fotos de referência com a tua planta. Abaixo de ~30% é pouco fiável: tenta outra foto, mais próxima e com boa luz.${dx.left!=null?` Restam ${dx.left} pedidos hoje.`:''}</p>`;
+}
+window.saveDx=i=>{
+  const id=$('#dxp')?.value;if(!id){toast('Escolhe a planta na lista acima');$('#dxp')?.focus();return}
+  const ps=store.get('plants',[]),p=ps.find(x=>x.id===id),x=dx.results[i];if(!p)return;
+  (p.health||=[]).unshift({date:dx.date,code:x.name,name:x.description||x.name,score:Math.round(x.score*100)});
+  p.health=p.health.slice(0,20);
+  if(store.set('plants',ps))toast('Guardado no histórico de '+p.name)};
+window.dxFor=id=>{dxPlant=id;dx=null;tab='dx';render()};
+window.delHealth=(id,k)=>{const ps=store.get('plants',[]),p=ps.find(x=>x.id===id);if(!p)return;p.health.splice(k,1);store.set('plants',ps);editPlant(id)};
+
 function idView(){return `<div class="card"><p>Tira uma ou mais fotos (folha, flor, fruto). Fotos de órgãos diferentes melhoram o resultado.</p>
   <input id="f" type="file" accept="image/*" capture="environment" multiple hidden>
   <input id="g" type="file" accept="image/*" multiple hidden>
@@ -117,15 +168,15 @@ function cfgView(){return `<div class="card"><label>Chave da API Pl@ntNet (grát
   <p class="mut">A chave fica só neste dispositivo. Não a partilhes: a quota é de 500 identificações por dia por conta.</p></div>
   <div class="card"><b>Dados</b><p class="mut">Tudo é guardado neste telemóvel/navegador.</p>
   <button class="btn sec" onclick="exportJson()">⬇️ Exportar cópia</button><button class="btn sec" onclick="imp.click()">⬆️ Importar</button>
-  <input id="imp" type="file" accept=".json" hidden></div>
-  <div class="card"><b>Diagnóstico de doenças</b><div class="warnbox">Ainda não disponível nesta versão. Para já, tira uma foto e identifica a planta; os guias indicam os cuidados base.</div></div>`}
+  <input id="imp" type="file" accept=".json" hidden></div>`}
 window.saveCfg=()=>{store.set('key',$('#k').value.trim());store.set('project',$('#p').value);toast('Guardado')};
 window.exportJson=()=>dl('verde-backup.json',new Blob([JSON.stringify({plants:store.get('plants',[]),key:undefined})],{type:'application/json'}));
 
 function render(){
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
-  $('#view').innerHTML=tab==='id'?idView():tab==='plants'?plantsView():cfgView();
+  $('#view').innerHTML=tab==='id'?idView():tab==='dx'?dxView():tab==='plants'?plantsView():cfgView();
   if(tab==='id'){const h=e=>e.target.files.length&&identify(e.target.files);$('#f').onchange=h;$('#g').onchange=h;showResults()}
+  if(tab==='dx'){const h=e=>e.target.files.length&&diagnose(e.target.files);$('#df').onchange=h;$('#dg').onchange=h;$('#dxp')&&($('#dxp').onchange=e=>dxPlant=e.target.value);showDx()}
   if(tab==='cfg')$('#imp').onchange=async e=>{try{const j=JSON.parse(await e.target.files[0].text());if(Array.isArray(j.plants)){store.set('plants',j.plants);toast('Importado')}}catch{toast('Ficheiro inválido')}};
   const due=store.get('plants',[]).filter(p=>daysUntil(addDays(p.last,p.every))<=0).length;
   const b=$('#badge');b.hidden=!due;b.textContent=`💧 ${due} para regar`;

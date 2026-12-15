@@ -22,3 +22,6 @@ label{font-size:13px;color:var(--mut)}
 .chips span{display:inline-block;background:var(--g2);border-radius:99px;padding:3px 10px;margin:2px 4px 2px 0;font-size:13px}
 #toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:99px;font-size:14px;z-index:9;max-width:90%}
 .warnbox{background:#fff4e5;border-left:4px solid #e0a030;padding:10px;border-radius:8px;font-size:13px;margin:8px 0}
+.mini{width:40px;height:40px;border-radius:8px;object-fit:cover;margin:6px 4px 0 0}
+.hist{display:flex;align-items:center;gap:6px;padding:6px 0;border-bottom:1px solid #eef2ee;font-size:14px}.hist .x{margin-left:auto;border:0;background:none;color:var(--mut);font-size:14px}
+a{color:var(--g)}
